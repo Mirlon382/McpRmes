@@ -45,6 +45,26 @@ def test_every_tool_is_declared_read_only(tools: dict) -> None:
         assert tool.annotations.destructive_hint is False
 
 
+# The same warning is repeated in every tool description on purpose: a client may drop the handshake
+# instructions, and then the tool text is all the model sees. Tool descriptions are French, the
+# handshake is English, so the tests grep for one phrase in each language.
+SCOPE_WARNING_FR = "aucune serie statistique"
+SCOPE_WARNING_EN = "no statistical series"
+
+
+def test_every_tool_says_it_holds_no_statistical_series(tools: dict) -> None:
+    for name, tool in tools.items():
+        assert SCOPE_WARNING_FR in (tool.description or "").lower(), name
+
+
+def test_the_handshake_names_the_one_exception_to_that_rule() -> None:
+    """A blanket "no numbers" would be wrong: demo/popleg<year> does hold legal-population figures."""
+    instructions = Settings().instructions
+
+    assert SCOPE_WARNING_EN in instructions.lower()
+    assert "popleg" in instructions
+
+
 def test_sparql_tool_publishes_the_configured_limits(tools: dict) -> None:
     schema = tools["run_rmes_sparql"].parameters
     max_rows = schema["properties"]["max_rows"]

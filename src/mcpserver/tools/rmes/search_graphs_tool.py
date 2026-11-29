@@ -22,6 +22,12 @@ async def search_rmes_graphs(
 ) -> GraphsOutput:
     """Liste les graphes nommes disponibles dans la base RDF de l'INSEE (RMES).
 
+    PERIMETRE -- RMES ne contient aucune serie statistique : ni PIB, ni prix, ni emploi, ni valeur
+    d'indicateur. Un chiffre demande ici revient sous forme de libelle ou de code, pas de nombre.
+    Seule exception, les populations legales par commune et canton 2010-2016 (graphes
+    `demo/popleg<annee>`). Pour un chiffre, adresse-toi aux sources de donnees de l'Insee
+    (api.insee.fr) : RMES dit ce que la statistique signifie, pas ce qu'elle vaut.
+
     Par defaut (`graph_category=ALL`), le resultat est une vue CONDENSEE par categorie, avec un
     compteur et quelques URIs d'exemple par categorie -- pas la liste plate des 700+ graphes.
     Choisis une categorie precise dans le parametre `graph_category` pour cibler une famille, ou

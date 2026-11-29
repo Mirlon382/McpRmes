@@ -18,6 +18,12 @@ async def describe_rmes_resource(
     Restreins avec `graph_uri` si tu sais deja ou chercher -- sinon la recherche se fait sur tous les
     graphes, ce qui est plus lent.
 
+    PERIMETRE -- RMES ne contient aucune serie statistique : ni PIB, ni prix, ni emploi, ni valeur
+    d'indicateur. Une ressource y decrit un concept, un code, une operation ou un rapport qualite,
+    jamais une observation chiffree ; seule exception, les populations legales par commune et canton
+    2010-2016 (graphes `demo/popleg<annee>`). Pour un chiffre, adresse-toi aux sources de donnees de
+    l'Insee (api.insee.fr).
+
     WHEN TO USE
     - You already know a resource URI and want every property attached to it.
     """

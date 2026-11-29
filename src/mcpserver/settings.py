@@ -48,8 +48,17 @@ class ToolLimits(BaseSettings):
 
 class Settings(BaseSettings):
     server_name: str = "mcprmes"
+    # Sent once, in the handshake. Deliberately short, and repeated at the top of every tool description
+    # because a client may drop these instructions: what reaches the model in that case is the tool
+    # text alone, which is where the "no figures" warning has to survive.
     instructions: str = dedent("""
-        - RMES -- statistical metadata: definitions and nomenclatures. It holds no figures.
+        - RMES is statistical METADATA: definitions, nomenclatures, quality reports, operations catalogue.
+        - It holds no statistical series: no GDP, no prices, no employment, no indicator values. A figure
+          asked of RMES comes back as a label or a code, not as a number.
+        - One exception: legal-population figures per commune and canton, 2010-2016 (graphs
+          demo/popleg<year>).
+        - Use RMES to learn what a statistic means, which codes apply, and which operation produces it.
+          The numbers themselves come from INSEE's data sources (api.insee.fr).
 
     """).strip()
 

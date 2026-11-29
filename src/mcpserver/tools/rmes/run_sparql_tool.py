@@ -21,8 +21,14 @@ async def run_rmes_sparql(
     rmes_graph_store_service: RmesGraphStoreService = Depends(get_rmes_graph_store_service),
 ) -> SparqlOutput:
     """Execute une requete SPARQL libre sur RMES, la base de metadonnees, nomenclatures et
-    definitions de l'INSEE. Elle ne contient PAS les chiffres/donnees : ce serveur n'expose que
-    RMES, aucun tool ne renvoie de series statistiques.
+    definitions de l'INSEE.
+
+    PERIMETRE -- RMES ne contient aucune serie statistique : ni PIB, ni prix, ni emploi, ni valeur
+    d'indicateur. Une requete qui cherche un chiffre ramene des libelles ou des codes, pas des
+    nombres ; les postes d'un rapport qualite sont du texte, pas des mesures. Seule exception, les
+    populations legales par commune et canton 2010-2016 (graphes `demo/popleg<annee>`). Pour un
+    chiffre, adresse-toi aux sources de donnees de l'Insee (api.insee.fr) : RMES dit ce que la
+    statistique signifie, pas ce qu'elle vaut.
 
     WHEN TO USE
     - Vocabulary, code definitions and classifications, once you know which graphs to target.
