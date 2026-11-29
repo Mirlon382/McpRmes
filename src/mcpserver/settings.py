@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DEFAULT_AND_MAXIMUM_FIELDS = (
     ("rmes_query_default_timeout_seconds", "rmes_query_max_timeout_seconds"),
     ("rmes_query_default_max_rows", "rmes_query_max_rows"),
+    ("rmes_search_default_limit", "rmes_search_max_limit"),
 )
 
 
@@ -28,6 +29,21 @@ class ToolLimits(BaseSettings):
     rmes_query_default_max_rows: int = Field(default=200, ge=1)
     rmes_query_max_rows: int = Field(default=2000, ge=1)
 
+    # The fixed-shape catalog tools (search, scheme, report, hierarchy). Their queries are written by
+    # this server, so a caller cannot size them: one budget covers all four, like the resource query.
+    rmes_catalog_query_timeout_seconds: float = Field(default=20.0, gt=0)
+    rmes_catalog_query_max_rows: int = Field(default=500, ge=1)
+
+    # search_concepts. Published in the tool schema: the default is what a caller gets when it does
+    # not pass `limit`, and the maximum is the ceiling it may ask for.
+    rmes_search_default_limit: int = Field(default=20, ge=1)
+    rmes_search_max_limit: int = Field(default=100, ge=1)
+
+    # walk_hierarchy. Depth is published; the node budget is not, because it is a cost guard rather
+    # than something a caller should tune per call.
+    rmes_hierarchy_max_depth: int = Field(default=4, ge=1, le=6)
+    rmes_hierarchy_max_nodes: int = Field(default=200, ge=1)
+
     @model_validator(mode="after")
     def keep_defaults_within_maximums(self) -> "ToolLimits":
         """FastMCP never validates a parameter's default, so a default above its maximum would be used as is."""
@@ -46,7 +62,14 @@ class ToolLimits(BaseSettings):
     )
 
 
-class Settings(BaseSettings):
+class Settings(ToolLimits):
+    """Everything the server reads at startup.
+
+    Inherits `ToolLimits`, which holds the budgets that end up in the published tool schemas: the
+    models read those through `load_tool_limits()` before this class exists, so they cannot live only
+    here. Everything below is runtime-only.
+    """
+
     server_name: str = "mcprmes"
     # Sent once, in the handshake. Deliberately short, and repeated at the top of every tool description
     # because a client may drop these instructions: what reaches the model in that case is the tool

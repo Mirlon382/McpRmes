@@ -159,3 +159,43 @@ def test_including_graphs_adds_them_biggest_first() -> None:
 
     assert summary[0].graphs is not None
     assert [g.triples for g in summary[0].graphs] == [99, 1]
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Graphs the listing hides on purpose
+# ----------------------------------------------------------------------------------------------------------------------
+
+
+def test_a_duplicate_publication_is_hidden_and_reported_as_an_alias() -> None:
+    from mcpserver.models.rmes import GraphRow
+    from mcpserver.services.rmes.graph_taxonomy import filter_graph_rows, suppressed_entries
+
+    rows = [
+        GraphRow(graph="http://rdf.insee.fr/graphes/codes/na08", triples=41148),
+        GraphRow(graph="http://rdf.insee.fr/graphes/codes/na2008", triples=41148),
+    ]
+
+    listed = filter_graph_rows(rows, None, "nomenclatures", "http://rdf.insee.fr/graphes/")
+
+    assert [row.graph for row in listed] == ["http://rdf.insee.fr/graphes/codes/na2008"]
+
+    aliases = [entry for entry in suppressed_entries("http://rdf.insee.fr/graphes/") if entry.reason == "alias"]
+    assert aliases[0].graph.endswith("/codes/na08")
+    assert aliases[0].canonical.endswith("/codes/na2008")
+
+
+def test_the_null_report_is_hidden_as_broken() -> None:
+    from mcpserver.models.rmes import GraphRow
+    from mcpserver.services.rmes.graph_taxonomy import filter_graph_rows, suppressed_entries
+
+    rows = [
+        GraphRow(graph="http://rdf.insee.fr/graphes/qualite/rapport/null", triples=6),
+        GraphRow(graph="http://rdf.insee.fr/graphes/qualite/rapport/2278", triples=252),
+    ]
+
+    listed = filter_graph_rows(rows, None, "qualite_rapports", "http://rdf.insee.fr/graphes/")
+
+    assert [row.graph.rsplit("/", 1)[-1] for row in listed] == ["2278"]
+    broken = [entry for entry in suppressed_entries("http://rdf.insee.fr/graphes/") if entry.reason == "broken"]
+    assert broken[0].graph.endswith("/qualite/rapport/null")
+    assert broken[0].canonical is None

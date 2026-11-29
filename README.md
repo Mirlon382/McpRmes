@@ -16,7 +16,18 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server that puts INS
 
 ## What it gives a model
 
-Three tools, all read-only:
+Seven tools, all read-only, in two families.
+
+**Questions** — the fixed shapes a model would otherwise have to write SPARQL for, and get wrong:
+
+| Tool | Question it answers | Costs |
+| --- | --- | --- |
+| `search_concepts` | Which code does "houille" or "commerce de gros" refer to? Accent- and case-insensitive, across every nomenclature or one | One query over 43 graphs (~3 s) plus one cached scheme-date read |
+| `describe_scheme` | Which edition applies, what changed, and what are the levels? Labels, prose, `issued`, `xkos:after`, and the ordered `xkos:levels` list decoded | Three queries |
+| `walk_hierarchy` | What sits under section J, or above 05.1? | One query per level, bounded by depth |
+| `get_quality_report` | Is this operation's quality documented, and what does it say? Both store shapes (Eurostat SIMS literals and INSEE SIMS-FR text nodes) normalised into one attribute list | Three to five queries |
+
+**Raw access** — the store as it is, for a caller that knows what to ask:
 
 | Tool | Question it answers | Costs |
 | --- | --- | --- |
@@ -24,9 +35,14 @@ Three tools, all read-only:
 | `describe_rmes_resource` | Every property attached to one resource URI, in both directions | One query, bounded by its own budget |
 | `run_rmes_sparql` | Anything else, as free SPARQL | A query the model writes |
 
+The long vocabulary table and the endpoint's traps live in the MCP resource `rmes://vocabularies`,
+so a client pays for them only when it writes SPARQL. A query with no `LIMIT` gets one appended
+(200 rows, reported as `limit_added`); `result_count` and `next_offset` say whether there is a next
+page, and `LIMIT n OFFSET m` written by the caller is passed through untouched.
+
 One run of the listing, for scale: **711 graphs, 4,476,969 triples**, of which 645 are quality reports (163,220 triples) and 42 are nomenclatures (1,119,890 triples — NAF, CPF, PCS, COICOP, EAP/EMB, plus the correspondence tables between versions).
 
-Refusals are decided before anything is sent to INSEE: `INSERT`, `DELETE`, `LOAD`, `CLEAR`, `DROP`, `CREATE`, `ADD`, `MOVE`, `COPY` and federated `SERVICE` calls are rejected, and a query with no `LIMIT` gets one appended (200 rows by default, reported back as `limit_added`).
+Refusals are decided before anything is sent to INSEE: `INSERT`, `DELETE`, `LOAD`, `CLEAR`, `DROP`, `CREATE`, `ADD`, `MOVE`, `COPY` and federated `SERVICE` calls are rejected, and so is `TRIM()` — the endpoint runs Virtuoso, which has no such function, so the error names what to write instead.
 
 ## Why: five things it is actually good at
 
@@ -188,6 +204,9 @@ Copy `.env.example` to `.env`; every variable is optional and the file carries t
 | `TRUSTED_PROXY_HOSTS` | `["127.0.0.1"]` | Peers whose `X-Forwarded-For` is believed, for rate-limit identity |
 | `RMES_SPARQL_ENDPOINT_URL` | `https://rdf.insee.fr/sparql` | The store being queried |
 | `RMES_GRAPH_CACHE_TTL_SECONDS` | `3600.0` | How long the (expensive) graph listing is reused |
+| `RMES_CATALOG_QUERY_TIMEOUT_SECONDS` / `RMES_CATALOG_QUERY_MAX_ROWS` | `20.0` / `500` | Budget for the fixed-shape catalog queries (search, scheme, report, hierarchy) |
+| `RMES_SEARCH_DEFAULT_LIMIT` / `RMES_SEARCH_MAX_LIMIT` | `20` / `100` | Page size `search_concepts` advertises and accepts |
+| `RMES_HIERARCHY_MAX_DEPTH` / `RMES_HIERARCHY_MAX_NODES` | `4` / `200` | How deep `walk_hierarchy` may go, and where it stops |
 | `RMES_QUERY_DEFAULT_MAX_ROWS` / `RMES_QUERY_MAX_ROWS` | `200` / `2000` | Rows appended when a query has no `LIMIT`, and the ceiling the model may ask for |
 | `RMES_QUERY_DEFAULT_TIMEOUT_SECONDS` / `RMES_QUERY_MAX_TIMEOUT_SECONDS` | `20.0` / `60.0` | Same pair, for query timeouts |
 | `RATE_LIMIT_MAX_REQUESTS` / `RATE_LIMIT_WINDOW_MINUTES` | `100` / `1` | Per-client sliding window |
@@ -198,7 +217,7 @@ The rest (`RMES_GRAPH_LISTING_*`, `RMES_RESOURCE_QUERY_*`, `SERVER_NAME`, `INSTR
 ### Development
 
 ```bash
-uv run pytest -q          # 82 tests
+uv run pytest -q          # 114 tests
 uv run ruff check .       # lint
 uv run ruff format .      # format
 ```
@@ -233,13 +252,29 @@ Un serveur [Model Context Protocol](https://modelcontextprotocol.io) qui place l
 
 ## Ce que le serveur donne à un modèle
 
-Trois tools, tous en lecture seule :
+Sept tools, tous en lecture seule, en deux familles.
+
+**Des questions** — les formes fixes qu'un modèle devrait sinon écrire en SPARQL, et rater :
+
+| Tool | Question à laquelle il répond | Coût |
+| --- | --- | --- |
+| `search_concepts` | Quel code correspond à « houille » ou « commerce de gros » ? Insensible à la casse et aux accents, sur toutes les nomenclatures ou une seule | Une requête sur 43 graphes (~3 s) plus une lecture de dates mise en cache |
+| `describe_scheme` | Quelle édition s'applique, qu'est-ce qui a changé, quels sont les niveaux ? Libellés, texte, `issued`, `xkos:after`, et la liste `xkos:levels` déboîtée | Trois requêtes |
+| `walk_hierarchy` | Qu'y a-t-il sous la section J, ou au-dessus de 05.1 ? | Une requête par niveau, bornée par `depth` |
+| `get_quality_report` | La qualité de cette opération est-elle documentée, et que dit-elle ? Les deux formes du store (littéraux SIMS Eurostat, noeuds texte SIMS-FR) normalisées en une liste d'attributs | Trois à cinq requêtes |
+
+**Un accès brut** — le store tel qu'il est, pour qui sait quoi demander :
 
 | Tool | Question à laquelle il répond | Coût |
 | --- | --- | --- |
 | `search_rmes_graphs` | Quels graphes nommés existent, groupés en 12 familles plus une catégorie « autre », avec le nombre de triplets | Une liste du store entier, mise en cache |
 | `describe_rmes_resource` | Toutes les propriétés d'une URI de ressource, dans les deux sens | Une requête, avec son propre budget |
 | `run_rmes_sparql` | Tout le reste, en SPARQL libre | Une requête écrite par le modèle |
+
+La table des vocabulaires et les pièges de l'endpoint vivent dans la ressource MCP `rmes://vocabularies` :
+un client ne les paie que lorsqu'il écrit du SPARQL. Une requête sans `LIMIT` en reçoit un (200 lignes,
+signalé par `limit_added`) ; `result_count` et `next_offset` disent s'il reste une page, et un
+`LIMIT n OFFSET m` écrit par l'appelant n'est pas touché.
 
 Un appel du listing, pour l'échelle : **711 graphes, 4 476 969 triplets**, dont 645 rapports qualité (163 220 triplets) et 42 nomenclatures (1 119 890 triplets — NAF, CPF, PCS, COICOP, EAP/EMB, plus les tables de correspondance entre versions).
 
@@ -405,6 +440,9 @@ Copiez `.env.example` en `.env` ; toutes les variables sont optionnelles et le f
 | `TRUSTED_PROXY_HOSTS` | `["127.0.0.1"]` | Pairs dont le `X-Forwarded-For` est cru, pour identifier le client du rate limit |
 | `RMES_SPARQL_ENDPOINT_URL` | `https://rdf.insee.fr/sparql` | Le store interrogé |
 | `RMES_GRAPH_CACHE_TTL_SECONDS` | `3600.0` | Durée de réutilisation du listing des graphes (coûteux) |
+| `RMES_CATALOG_QUERY_TIMEOUT_SECONDS` / `RMES_CATALOG_QUERY_MAX_ROWS` | `20.0` / `500` | Budget des requêtes a forme fixe (recherche, scheme, rapport, hierarchie) |
+| `RMES_SEARCH_DEFAULT_LIMIT` / `RMES_SEARCH_MAX_LIMIT` | `20` / `100` | Taille de page annoncée et acceptée par `search_concepts` |
+| `RMES_HIERARCHY_MAX_DEPTH` / `RMES_HIERARCHY_MAX_NODES` | `4` / `200` | Profondeur maximale de `walk_hierarchy`, et son budget de noeuds |
 | `RMES_QUERY_DEFAULT_MAX_ROWS` / `RMES_QUERY_MAX_ROWS` | `200` / `2000` | Lignes ajoutées quand la requête n'a pas de `LIMIT`, et plafond demandable par le modèle |
 | `RMES_QUERY_DEFAULT_TIMEOUT_SECONDS` / `RMES_QUERY_MAX_TIMEOUT_SECONDS` | `20.0` / `60.0` | Même couple, pour les timeouts |
 | `RATE_LIMIT_MAX_REQUESTS` / `RATE_LIMIT_WINDOW_MINUTES` | `100` / `1` | Fenêtre glissante par client |
@@ -415,7 +453,7 @@ Les autres (`RMES_GRAPH_LISTING_*`, `RMES_RESOURCE_QUERY_*`, `SERVER_NAME`, `INS
 ### Développement
 
 ```bash
-uv run pytest -q          # 82 tests
+uv run pytest -q          # 114 tests
 uv run ruff check .       # lint
 uv run ruff format .      # format
 ```

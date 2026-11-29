@@ -10,7 +10,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from ...data.rmes.graph_categories import CATEGORY_DEFINITIONS, FALLBACK_CATEGORY_DEFINITION
-from ...models.rmes import CategoryBucket, GraphRow
+from ...data.rmes.known_graphs import SuppressedGraph, is_suppressed, suppressed_graphs
+from ...models.rmes import CategoryBucket, GraphRow, SuppressedGraphEntry
 
 MAX_EXAMPLES_PER_CATEGORY = 5
 
@@ -95,13 +96,34 @@ def filter_graph_rows(
     graph_category: str | None,
     graph_base_uri: str,
 ) -> list[GraphRow]:
-    """Narrow the graph list by URI substring and by family. Both filters are optional."""
+    """Narrow the graph list by URI substring and by family. Both filters are optional.
+
+    Graphs known to duplicate another one, or to be unusable as published, are never returned: the
+    listing is what a model picks a graph from, so advertising a second name for one dataset (or a
+    report graph that joins to nothing) is worse than omitting it. `suppressed_entries` reports them
+    instead.
+    """
+    rows = [row for row in rows if not is_suppressed(strip_graph_base_uri(row.graph, graph_base_uri))]
     if graph_uri_substring:
         needle = graph_uri_substring.lower()
         rows = [row for row in rows if needle in row.graph.lower()]
     if graph_category:
         rows = [row for row in rows if categorize_graph(row.graph, graph_base_uri).key == graph_category]
     return rows
+
+
+def suppressed_entries(graph_base_uri: str) -> list[SuppressedGraphEntry]:
+    """The graphs `filter_graph_rows` hides, with the full URI a caller would have seen."""
+    return [to_entry(entry, graph_base_uri) for entry in suppressed_graphs()]
+
+
+def to_entry(entry: SuppressedGraph, graph_base_uri: str) -> SuppressedGraphEntry:
+    return SuppressedGraphEntry(
+        graph=graph_base_uri + entry.path,
+        reason=entry.reason,
+        canonical=(graph_base_uri + entry.canonical) if entry.canonical else None,
+        note=entry.note,
+    )
 
 
 def build_category_summary(

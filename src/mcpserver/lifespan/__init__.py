@@ -34,6 +34,9 @@ def build_lifespan(settings: Settings) -> Lifespan:
                     graph_cache_ttl_seconds=settings.rmes_graph_cache_ttl_seconds,
                     resource_query_timeout_seconds=settings.rmes_resource_query_timeout_seconds,
                     resource_query_max_rows=settings.rmes_resource_query_max_rows,
+                    catalog_query_timeout_seconds=settings.rmes_catalog_query_timeout_seconds,
+                    catalog_query_max_rows=settings.rmes_catalog_query_max_rows,
+                    hierarchy_max_nodes=settings.rmes_hierarchy_max_nodes,
                 )
             )
 
