@@ -12,6 +12,7 @@ from fastmcp.server.middleware.timing import TimingMiddleware
 
 from .lifespan import build_lifespan
 from .logging import build_logging_config, configure_logging
+from .resources import register_resources
 from .settings import load_settings
 from .tools import register_tools
 from .utils.client_host import resolve_client_host
@@ -43,6 +44,7 @@ mcp = FastMCP(
 )
 
 register_tools(mcp, settings)
+register_resources(mcp)
 
 # Order matters: error handling first so it sees the whole chain, logging last so it records what ran.
 # Each middleware logs under its own `fastmcp.*` logger; set levels there to tune the output.

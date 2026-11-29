@@ -11,7 +11,7 @@ from ...models.rmes import (
     GraphUriSubstring,
 )
 from ...services.rmes.graph_store_service import RmesGraphStoreService
-from ...services.rmes.graph_taxonomy import build_category_summary, filter_graph_rows
+from ...services.rmes.graph_taxonomy import build_category_summary, filter_graph_rows, suppressed_entries
 
 
 async def search_rmes_graphs(
@@ -37,6 +37,10 @@ async def search_rmes_graphs(
     WHEN TO USE
     - FIRST, to discover which graphs exist before writing a SPARQL query with `run_rmes_sparql` -- there are more
       than 700 graphs.
+
+    `suppressed` liste les graphes volontairement masques de la liste, avec la raison : un alias
+    (`na08`, seconde publication de `na2008`) et un graphe casse (`qualite/rapport/null`). Ils restent
+    interrogeables par `run_rmes_sparql` ; ils ne sont simplement plus proposes comme cibles.
     """
     rows = await rmes_graph_store_service.fetch_graph_rows()
     category = None if graph_category == GraphCategoryChoice.ALL else graph_category.value
@@ -55,4 +59,7 @@ async def search_rmes_graphs(
             include_graphs=include_graphs,
             graph_base_uri=rmes_graph_store_service.graph_base_uri,
         ),
+        # Two graphs are hidden on purpose (an alias and an unusable report); saying which, and why,
+        # keeps that decision auditable from the tool output rather than only from the source.
+        suppressed=suppressed_entries(rmes_graph_store_service.graph_base_uri),
     )

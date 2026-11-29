@@ -12,7 +12,10 @@ from pydantic import TypeAdapter, ValidationError
 
 from mcpserver.models.rmes import (
     DEFAULT_ROW_LIMIT,
+    DEFAULT_SEARCH_LIMIT,
+    MAX_HIERARCHY_DEPTH,
     MAX_ROW_LIMIT,
+    MAX_SEARCH_LIMIT,
     GraphCategory,
     GraphCategoryChoice,
     GraphUri,
@@ -23,7 +26,15 @@ from mcpserver.models.rmes import (
 from mcpserver.settings import Settings
 from mcpserver.tools import register_tools
 
-EXPECTED_TOOLS = {"search_rmes_graphs", "describe_rmes_resource", "run_rmes_sparql"}
+EXPECTED_TOOLS = {
+    "search_rmes_graphs",
+    "describe_rmes_resource",
+    "run_rmes_sparql",
+    "search_concepts",
+    "describe_scheme",
+    "walk_hierarchy",
+    "get_quality_report",
+}
 
 
 @pytest.fixture
@@ -34,7 +45,7 @@ async def tools() -> dict:
     return {tool.name: tool for tool in await server.list_tools()}
 
 
-def test_the_three_rmes_tools_are_registered(tools: dict) -> None:
+def test_the_expected_rmes_tools_are_registered(tools: dict) -> None:
     assert set(tools) == EXPECTED_TOOLS
 
 
@@ -145,3 +156,58 @@ def test_row_limit_bounds_are_enforced() -> None:
     for rejected in (0, -1, MAX_ROW_LIMIT + 1):
         with pytest.raises(ValidationError):
             adapter.validate_python(rejected)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# The catalog tools: parameters a model can see, and the resource it can read
+# ----------------------------------------------------------------------------------------------------------------------
+
+
+def test_search_concepts_publishes_its_page_bounds(tools: dict) -> None:
+    schema = tools["search_concepts"].parameters
+
+    assert schema["required"] == ["text"]
+    assert schema["properties"]["limit"]["default"] == DEFAULT_SEARCH_LIMIT
+    assert schema["properties"]["limit"]["maximum"] == MAX_SEARCH_LIMIT
+    assert schema["properties"]["limit"]["minimum"] == 1
+    assert schema["properties"]["lang"]["enum"] == ["fr", "en"]
+    # Optional: absent means "every nomenclature".
+    assert "scheme" in schema["properties"]
+
+
+def test_walk_hierarchy_publishes_its_depth_bound(tools: dict) -> None:
+    schema = tools["walk_hierarchy"].parameters
+
+    assert set(schema["required"]) == {"scheme", "code"}
+    assert schema["properties"]["direction"]["enum"] == ["down", "up"]
+    assert schema["properties"]["depth"]["maximum"] == MAX_HIERARCHY_DEPTH
+
+
+def test_the_quality_report_tool_reads_as_plain_text_by_default(tools: dict) -> None:
+    schema = tools["get_quality_report"].parameters
+
+    assert schema["required"] == ["target"]
+    assert schema["properties"]["text_format"]["enum"] == ["text", "html"]
+
+
+async def test_the_vocabulary_resource_is_published_and_readable() -> None:
+    """The long vocabulary table lives in a resource, not in every tool description."""
+    from fastmcp import Client
+
+    from mcpserver.resources import VOCABULARIES_URI, register_resources
+
+    server = FastMCP("test-resources")
+    register_resources(server)
+
+    async with Client(server) as client:
+        resources = await client.list_resources()
+        assert [str(resource.uri) for resource in resources] == [VOCABULARIES_URI]
+
+        (content,) = await client.read_resource(VOCABULARIES_URI)
+        assert "xkos" in content.text
+        assert "TRIM" in content.text
+
+
+def test_the_sparql_tool_points_at_the_resource(tools: dict) -> None:
+    """A client that drops resources still has the tool text, so the pointer has to be in it."""
+    assert "rmes://vocabularies" in (tools["run_rmes_sparql"].description or "")

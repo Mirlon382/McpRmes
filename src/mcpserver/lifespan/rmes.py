@@ -26,6 +26,9 @@ async def rmes_lifespan(
     graph_cache_ttl_seconds: float,
     resource_query_timeout_seconds: float,
     resource_query_max_rows: int,
+    catalog_query_timeout_seconds: float,
+    catalog_query_max_rows: int,
+    hierarchy_max_nodes: int,
 ) -> AsyncIterator[dict[str, Any]]:
     """Build the RMES service and close its client on shutdown.
 
@@ -44,6 +47,9 @@ async def rmes_lifespan(
                 graph_cache_ttl_seconds=graph_cache_ttl_seconds,
                 resource_query_timeout_seconds=resource_query_timeout_seconds,
                 resource_query_max_rows=resource_query_max_rows,
+                catalog_query_timeout_seconds=catalog_query_timeout_seconds,
+                catalog_query_max_rows=catalog_query_max_rows,
+                hierarchy_max_nodes=hierarchy_max_nodes,
             ),
         }
     finally:

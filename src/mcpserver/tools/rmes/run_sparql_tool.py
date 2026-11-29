@@ -11,7 +11,7 @@ from ...models.rmes import (
     SparqlQuery,
     TimeoutSeconds,
 )
-from ...services.rmes.graph_store_service import RmesGraphStoreService
+from ...services.rmes.graph_store_service import RmesGraphStoreService, next_offset_for, parse_page
 
 
 async def run_rmes_sparql(
@@ -36,36 +36,29 @@ async def run_rmes_sparql(
     WHEN NOT TO USE
     - You have not called `search_rmes_graphs` yet. Call it first to learn the available graph categories.
 
-    Lecture seule : les operations de mise a jour (INSERT, DELETE, LOAD, CLEAR, DROP, ...) et les
-    requetes federees (SERVICE) sont refusees avant envoi.
+    Lecture seule : les operations de mise a jour (INSERT, DELETE, LOAD, CLEAR, DROP, ...), les
+    requetes federees (SERVICE) et TRIM() (absent de cet endpoint) sont refuses avant envoi.
 
     Bonnes pratiques :
-    - Toujours filtrer sur un ou plusieurs graphes precis avec GRAPH <uri> { ... } ou
-      VALUES ?g { <uri1> <uri2> } plutot que de scanner tous les graphes.
-    - Toujours ajouter FILTER(lang(?label) = "fr") sur les litteraux SKOS pour eviter les
-      doublons multilingues.
-    - Une clause LIMIT est fortement recommandee ; si absente, `max_rows` est ajoutee
-      automatiquement (indique dans la reponse via `limit_added`/`hint`).
-    - Vocabulaires : skos (concepts, labels, broader/narrower), xkos (nomenclatures
-      statistiques : ClassificationLevel, ExplanatoryNote), dcterms (metadonnees),
-      rdf.insee.fr/def/{geo,demo,base}# (vocabulaires INSEE).
+    - Filtre toujours sur un ou plusieurs graphes precis : GRAPH <uri> { ... } ou VALUES ?g { ... }.
+      Scanner tous les graphes est ce qui fait abandonner la requete (502/503/504) sur cet endpoint.
+    - Ajoute FILTER(lang(?label) = "fr") sur les libelles SKOS, sinon chaque concept revient en double.
+    - Ecris LIMIT toi-meme ; sans clause, `max_rows` est ajoute (champ `limit_added`). Pour paginer,
+      `LIMIT n OFFSET m` : la reponse renvoie `next_offset` tant qu'il reste des lignes, et `null`
+      quand la page est la derniere.
 
-    Vocabulaires principaux rencontres dans cette base (au-dela de skos/xkos/dcterms) :
-    - sdmx-mm: (http://www.w3.org/ns/sdmx-mm#) -- rapports qualite. Un sdmx-mm:MetadataReport
-      a une cible via sdmx-mm:target (vers un id.insee.fr/operations/operation/...) et des
-      sdmx-mm:ReportedAttribute rattaches via sdmx-mm:metadataReport.
-    - rdf.insee.fr/def/base# -- ontologie pivot : StatisticalOperation,
-      StatisticalOperationSeries, StatisticalOperationFamily (graphe "operations"),
-      StatisticalIndicator (graphe "produits"), StatutDiffusion...
-    - org: (http://www.w3.org/ns/org#) -- Organization / OrganizationalUnit (graphes
-      "organisations" et "organisations/insee").
-    - dcat: (http://www.w3.org/ns/dcat#) -- Dataset / CatalogRecord (graphe "catalogue").
+    Vocabulaires (skos, xkos, sdmx-mm, rdf.insee.fr/def/base#) et pieges de l'endpoint : lis la
+    ressource `rmes://vocabularies`, qui porte la table des prefixes et des exemples verifies. Si ton
+    client n'expose pas les ressources, l'essentiel est :
+      skos:  <http://www.w3.org/2004/02/skos/core#>
+      xkos:  <http://rdf-vocabulary.ddialliance.org/xkos#>
+      sdmx-mm: <http://www.w3.org/ns/sdmx-mm#>  (rapports qualite : MetadataReport, target)
 
-    Exemple -- recherche de codes NAF contenant "extraction" :
+    Exemple -- codes NAF 2025 contenant "extraction" :
         PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
-        SELECT ?s ?label WHERE {
+        SELECT ?code ?label WHERE {
           GRAPH <http://rdf.insee.fr/graphes/codes/naf2025> {
-            ?s skos:prefLabel ?label .
+            ?c skos:notation ?code ; skos:prefLabel ?label .
             FILTER(lang(?label) = "fr")
             FILTER(CONTAINS(LCASE(STR(?label)), "extraction"))
           }
@@ -75,6 +68,10 @@ async def run_rmes_sparql(
     plutot que des lignes (`format="json"`, champs `variables`/`bindings`).
     Les requetes ASK renvoient leur reponse dans le champ `boolean` (true/false), sans lignes.
     """
+    # Read the page the caller asked for before the service appends a LIMIT: the numbers are what
+    # `next_offset` is computed from, and the appended one is reported separately in `limit_added`.
+    requested_limit, offset = parse_page(sparql_query)
+
     response = await rmes_graph_store_service.execute(
         query=sparql_query,
         timeout_seconds=timeout_seconds,
@@ -86,6 +83,7 @@ async def run_rmes_sparql(
             limit_added=response.limit_added,
             turtle=response.turtle,
         )
+    result_count = None if response.bindings is None else len(response.bindings)
     return SparqlOutput(
         format="json",
         limit_added=response.limit_added,
@@ -93,4 +91,11 @@ async def run_rmes_sparql(
         variables=response.variables,
         bindings=response.bindings,
         boolean=response.boolean,
+        result_count=result_count,
+        # ASK has no rows to page; a CONSTRUCT answer is one document, not a page.
+        next_offset=(
+            next_offset_for(requested_limit, offset, result_count, response.limit_added)
+            if result_count is not None
+            else None
+        ),
     )

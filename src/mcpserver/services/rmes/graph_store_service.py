@@ -8,12 +8,43 @@ import asyncio
 import re
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
 from ...errors import AppToolError, ErrorCode
-from ...models.rmes import GraphRow, ResourceProperty
+from ...models.rmes import (
+    MAX_REPORT_VALUE_CHARS,
+    GraphRow,
+    HierarchyNode,
+    QualityReportOutput,
+    ResourceProperty,
+    SchemeInfo,
+    SearchConceptsOutput,
+    WalkHierarchyOutput,
+)
+from .nomenclature_queries import (
+    SEARCH_OVERSCAN,
+    build_attribute_labels_query,
+    build_children_query,
+    build_code_lookup_query,
+    build_concept_search_query,
+    build_levels_query,
+    build_report_attributes_query,
+    build_report_lookup_query,
+    build_report_metadata_query,
+    build_scheme_counts_query,
+    build_scheme_issued_query,
+    build_scheme_properties_query,
+    build_target_label_query,
+    canonical_attribute_uri,
+    level_of,
+    parse_concept_matches,
+    parse_nodes,
+    parse_report_attributes,
+    parse_scheme_issued,
+    parse_schemes,
+)
 
 # Ask the store for one row per named graph, with how many triples it holds, biggest first.
 # `?s ?p ?o` matches every triple, so COUNT(*) per ?g is that graph's size. It is the only
@@ -31,6 +62,8 @@ QUERY_FORM_PATTERN = re.compile(r"(?i)\b(SELECT|ASK|CONSTRUCT|DESCRIBE)\b")
 # but nothing else does. Matching LIMIT anywhere counted one belonging to a subquery, or the word
 # sitting in a string literal, and left the outer query unbounded.
 TRAILING_LIMIT_PATTERN = re.compile(r"(?i)\bLIMIT\s+\d+\b(?:\s+OFFSET\s+\d+)?\s*;?\s*$")
+# The same clause, but read rather than tested: the numbers are what a caller needs to page.
+PAGE_PATTERN = re.compile(r"(?i)\bLIMIT\s+(\d+)(?:\s+OFFSET\s+(\d+))?\s*;?\s*$")
 
 # What carries no keyword even when it spells one: IRIs, string literals (all four quotings) and comments.
 # Masked before the guards below look for keywords, so `<http://x/delete>`, "drop" or `# load` do not
@@ -58,6 +91,10 @@ SERVICE_KEYWORD_PATTERN = re.compile(
     KEYWORD_BOUNDARY_BEFORE + r"SERVICE" + KEYWORD_BOUNDARY_AFTER,
     re.IGNORECASE,
 )
+# The RMES endpoint runs Virtuoso, which rejects TRIM() at parse time. Catching it here turns a
+# syntax error into a message that says what to write instead: the same correction the caller would
+# otherwise have to discover by trial.
+TRIM_CALL_PATTERN = re.compile(KEYWORD_BOUNDARY_BEFORE + r"TRIM\s*\(", re.IGNORECASE)
 
 JSON_RESULT_FORMS = ("SELECT", "ASK")
 LIMITABLE_FORMS = ("SELECT", "CONSTRUCT")
@@ -95,7 +132,7 @@ def mask_inert_tokens(query: str) -> str:
 
 
 def check_query_is_allowed(query: str) -> None:
-    """Refuse update operations and federated SERVICE calls, before anything is sent."""
+    """Refuse update operations, federated SERVICE calls and TRIM(), before anything is sent."""
     code = mask_inert_tokens(query)
     update = UPDATE_KEYWORD_PATTERN.search(code)
     if update:
@@ -109,6 +146,13 @@ def check_query_is_allowed(query: str) -> None:
             ErrorCode.INVALID_QUERY,
             "Les requetes federees (SERVICE) sont refusees : interroge uniquement les graphes RMES.",
         )
+    if TRIM_CALL_PATTERN.search(code):
+        raise AppToolError(
+            ErrorCode.INVALID_QUERY,
+            "TRIM() n'existe pas sur cet endpoint (Virtuoso) : la requete serait rejetee a l'analyse. "
+            'Pour tester un espace, utilise STRENDS(STR(?x), " ") ou CONCAT(STR(?a), " ") = STR(?b) ; '
+            "pour normaliser, LCASE() et REPLACE() sont disponibles.",
+        )
 
 
 def ensure_row_limit(query: str, query_form: str, max_rows: int) -> tuple[str, bool]:
@@ -118,6 +162,32 @@ def ensure_row_limit(query: str, query_form: str, max_rows: int) -> tuple[str, b
     if TRAILING_LIMIT_PATTERN.search(query.rstrip()):
         return query, False
     return query.rstrip().rstrip(";") + f"\nLIMIT {max_rows}", True
+
+
+def parse_page(query: str) -> tuple[int | None, int]:
+    """The LIMIT and OFFSET a caller wrote, as numbers. A query without one has no page to continue."""
+    match = PAGE_PATTERN.search(query.rstrip())
+    if not match:
+        return None, 0
+    return int(match.group(1)), int(match.group(2) or 0)
+
+
+def next_offset_for(
+    requested_limit: int | None,
+    offset: int,
+    returned_rows: int,
+    added_limit: int | None,
+) -> int | None:
+    """Where the next page starts, or None when this answer is the last one.
+
+    Two cases: the server appended the LIMIT (the page is what `max_rows` allowed), or the caller
+    wrote one. Either way, a page shorter than its limit is the end of the answer -- saying so is the
+    difference between a model stopping and a model paging until it times out.
+    """
+    effective_limit = added_limit if added_limit is not None else requested_limit
+    if effective_limit is None or returned_rows < effective_limit:
+        return None
+    return offset + returned_rows
 
 
 def build_accept_header(query_form: str) -> str:
@@ -177,6 +247,19 @@ def build_resource_query(resource_uri: str, graph_uri: str | None, max_rows: int
 # ----------------------------------------------------------------------------------------------------------------------
 
 
+def _report_match_rank(binding: dict[str, Any], target: str) -> tuple[int, str]:
+    """How well a report row matches what the caller named: lower is better, then by graph URI."""
+    graph_name = binding["g"]["value"].rstrip("/").rsplit("/", 1)[-1]
+    identifier = binding.get("identifier", {}).get("value")
+    if graph_name == target:
+        rank = 0
+    elif identifier == target:
+        rank = 1
+    else:
+        rank = 2
+    return rank, binding["g"]["value"]
+
+
 class RmesGraphStoreService:
     """Queries the RDF graph store behind RMES, and caches its expensive graph listing."""
 
@@ -190,6 +273,9 @@ class RmesGraphStoreService:
         graph_cache_ttl_seconds: float,
         resource_query_timeout_seconds: float,
         resource_query_max_rows: int,
+        catalog_query_timeout_seconds: float = 20.0,
+        catalog_query_max_rows: int = 500,
+        hierarchy_max_nodes: int = 200,
     ) -> None:
         self._http_client = http_client
         self._sparql_endpoint_url = sparql_endpoint_url
@@ -202,8 +288,17 @@ class RmesGraphStoreService:
         # separate from run_rmes_sparql's schema bounds.
         self._resource_query_timeout_seconds = resource_query_timeout_seconds
         self._resource_query_max_rows = resource_query_max_rows
+        # The catalog tools' queries are written here, not by the caller, so they share one budget.
+        self._catalog_query_timeout_seconds = catalog_query_timeout_seconds
+        self._catalog_query_max_rows = catalog_query_max_rows
+        # A tree can be wide (CPF sousCategorie); this is where the walk stops rather than flooding.
+        self._hierarchy_max_nodes = hierarchy_max_nodes
         self._graph_rows: list[GraphRow] | None = None
         self._graph_rows_fetched_at = 0.0
+        # Graph URI -> newest issue date of its scheme(s). Cached with the listing: it is a property
+        # of the store, read once to rank search results by currency rather than by accident.
+        self._scheme_issued: dict[str, str] | None = None
+        self._scheme_issued_fetched_at = 0.0
         # Without this, every request arriving during the long listing runs it again.
         self._graph_rows_lock = asyncio.Lock()
 
@@ -249,6 +344,17 @@ class RmesGraphStoreService:
                 raise AppToolError(
                     ErrorCode.INVALID_QUERY,
                     f"Le endpoint RMES a rejete la requete (erreur de syntaxe SPARQL probable) : {body}",
+                )
+            # 502/503/504 is how this endpoint answers a query too heavy for it: the gateway gives up
+            # before the store does. Saying so turns an opaque HTML page into the correction that
+            # actually works.
+            if status in {httpx.codes.BAD_GATEWAY, httpx.codes.SERVICE_UNAVAILABLE, httpx.codes.GATEWAY_TIMEOUT}:
+                raise AppToolError(
+                    ErrorCode.BACKEND_UNAVAILABLE,
+                    f"Le endpoint RMES a abandonne ({status}) : la requete est trop lourde pour lui. "
+                    "Ajoute une clause GRAPH <uri> precise, reduis le nombre de graphes dans VALUES, "
+                    "filtre avant de joindre, ou coupe la requete en deux.",
+                    retryable=True,
                 )
             raise AppToolError(
                 ErrorCode.UPSTREAM_ERROR,
@@ -328,3 +434,271 @@ class RmesGraphStoreService:
             max_rows=self._resource_query_max_rows,
         )
         return parse_resource_properties(response.bindings or [])
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # Catalog tools: fixed queries, one budget
+    # ------------------------------------------------------------------------------------------------------------------
+
+    async def search_concepts(
+        self,
+        graph_uris: list[str],
+        term: str,
+        lang: str,
+        limit: int,
+    ) -> SearchConceptsOutput:
+        """Find concepts whose French or English label contains `term`, ranked by how well it matches.
+
+        The query overscans -- ten times the requested page -- and orders by edition date before the
+        label, because ranking happens after the answer arrives: a page of 20 taken in store order
+        would be filled by whichever editions the store happened to return first. The overscan is
+        capped by the catalog budget.
+        """
+        fetch_limit = min(limit * SEARCH_OVERSCAN, self._catalog_query_max_rows)
+        response = await self.execute(
+            build_concept_search_query(graph_uris, term, lang, fetch_limit),
+            timeout_seconds=self._catalog_query_timeout_seconds,
+            max_rows=fetch_limit,
+        )
+        return parse_concept_matches(
+            response.bindings or [],
+            term,
+            lang,
+            limit,
+            issued_by_graph=await self._scheme_issued_dates(),
+        )
+
+    async def _scheme_issued_dates(self) -> dict[str, str]:
+        """Issue date per graph, cached. A failure degrades the ranking, never the search."""
+        if (
+            self._scheme_issued is not None
+            and (time.time() - self._scheme_issued_fetched_at) <= self._graph_cache_ttl_seconds
+        ):
+            return self._scheme_issued
+        try:
+            response = await self.execute(
+                build_scheme_issued_query(),
+                timeout_seconds=self._catalog_query_timeout_seconds,
+                max_rows=self._catalog_query_max_rows,
+            )
+        except AppToolError:
+            return {}
+        self._scheme_issued = parse_scheme_issued(response.bindings or [])
+        self._scheme_issued_fetched_at = time.time()
+        return self._scheme_issued
+
+    async def describe_scheme(self, graph_uri: str) -> list[SchemeInfo]:
+        """Everything the graph says about the scheme(s) it publishes: labels, prose, dates, levels."""
+        properties = await self.execute(
+            build_scheme_properties_query(graph_uri),
+            timeout_seconds=self._catalog_query_timeout_seconds,
+            max_rows=self._catalog_query_max_rows,
+        )
+        if not properties.bindings:
+            raise AppToolError(
+                ErrorCode.NOT_FOUND,
+                f"Aucun skos:ConceptScheme dans <{graph_uri}>. Verifie le nom avec search_rmes_graphs "
+                "(categorie 'nomenclatures') : tous les graphes de codes n'en publient pas (les tables "
+                "de correspondance xkos, par exemple).",
+            )
+
+        counts = await self.execute(
+            build_scheme_counts_query(graph_uri),
+            timeout_seconds=self._catalog_query_timeout_seconds,
+            max_rows=self._catalog_query_max_rows,
+        )
+        levels = await self.execute(
+            build_levels_query(graph_uri),
+            timeout_seconds=self._catalog_query_timeout_seconds,
+            max_rows=self._catalog_query_max_rows,
+        )
+        return parse_schemes(
+            properties.bindings or [],
+            counts.bindings or [],
+            levels.bindings or [],
+        )
+
+    async def get_quality_report(self, target: str, text_format: str) -> QualityReportOutput:
+        """Assemble the quality report of an operation or indicator, with its SIMS attributes."""
+        lookup = await self.execute(
+            build_report_lookup_query(target),
+            timeout_seconds=self._catalog_query_timeout_seconds,
+            max_rows=self._catalog_query_max_rows,
+        )
+        rows = lookup.bindings or []
+        if not rows:
+            raise AppToolError(
+                ErrorCode.NOT_FOUND,
+                f"Aucun rapport qualite ne cible '{target}'. Essaie l'identifiant de l'operation "
+                "('s2277'), celui du rapport ('2278'), ou une URI id.insee.fr complete.",
+            )
+
+        # A bare number is ambiguous: "2278" is a report id, but it is also an operation number, and
+        # `s2278` belongs to a different report. Prefer the graph named after the target, then the
+        # matching identifier, then a target whose URI ends with it.
+        rows.sort(key=lambda binding: _report_match_rank(binding, target))
+        graph_uri = rows[0]["g"]["value"]
+        report_uri = rows[0]["r"]["value"]
+
+        metadata = await self.execute(
+            build_report_metadata_query(graph_uri, report_uri),
+            timeout_seconds=self._catalog_query_timeout_seconds,
+            max_rows=self._catalog_query_max_rows,
+        )
+        labels: dict[str, str] = {}
+        created = modified = report_id = target_uri = None
+        for binding in metadata.bindings or []:
+            predicate = binding["p"]["value"]
+            value = binding["o"]["value"]
+            language = binding["o"].get("xml:lang")
+            if predicate == "http://www.w3.org/2000/01/rdf-schema#label" and language:
+                labels[language] = value
+            elif predicate == "http://purl.org/dc/terms/created":
+                created = value
+            elif predicate == "http://purl.org/dc/terms/modified":
+                modified = value
+            elif predicate in {
+                "http://www.w3.org/ns/adms#identifier",
+                "http://www.w3.org/ns/sdmx-mm#identifier",
+            }:
+                report_id = value
+            elif predicate == "http://www.w3.org/ns/sdmx-mm#target":
+                target_uri = value
+
+        attributes_response = await self.execute(
+            build_report_attributes_query(graph_uri),
+            timeout_seconds=self._catalog_query_timeout_seconds,
+            max_rows=self._catalog_query_max_rows,
+        )
+        attribute_rows = attributes_response.bindings or []
+        attribute_labels = await self._attribute_labels(
+            [row["pred"]["value"] for row in attribute_rows],
+        )
+
+        target_label = None
+        target_kind = "other"
+        if target_uri:
+            if "/operations/operation/" in target_uri:
+                target_kind = "operation"
+            elif "/produits/indicateur/" in target_uri:
+                target_kind = "indicator"
+            label_response = await self.execute(
+                build_target_label_query(target_uri),
+                timeout_seconds=self._catalog_query_timeout_seconds,
+                max_rows=self._catalog_query_max_rows,
+            )
+            for binding in label_response.bindings or []:
+                if binding["label"].get("xml:lang") in (None, "fr"):
+                    target_label = binding["label"]["value"]
+                    break
+
+        attributes = parse_report_attributes(
+            attribute_rows,
+            attribute_labels,
+            text_format,
+            MAX_REPORT_VALUE_CHARS,
+        )
+        return QualityReportOutput(
+            report_uri=report_uri,
+            report_id=report_id,
+            graph=graph_uri,
+            labels=labels,
+            created=created,
+            modified=modified,
+            target=target_uri,
+            target_label=target_label,
+            attributes=attributes,
+            attribute_count=len(attributes),
+            target_kind=target_kind,
+        )
+
+    async def _attribute_labels(self, attribute_uris: list[str]) -> dict[str, str]:
+        """Human labels for the attribute codes, when the SIMS-FR reference graph has them.
+
+        A per-report attribute (`/qualite/attribut/2278/S.3.1`) borrows the label of its shared
+        counterpart (`/qualite/simsv2fr/attribut/S.3.1`), so both URIs are looked up at once and the
+        answer is keyed by the canonical one.
+        """
+        canonical = sorted({canonical_attribute_uri(uri) for uri in attribute_uris})
+        if not canonical:
+            return {}
+        response = await self.execute(
+            build_attribute_labels_query(canonical),
+            timeout_seconds=self._catalog_query_timeout_seconds,
+            max_rows=self._catalog_query_max_rows,
+        )
+        return {
+            binding["a"]["value"]: binding["label"]["value"]
+            for binding in response.bindings or []
+            if binding["label"].get("xml:lang") in (None, "fr")
+        }
+
+    async def walk_hierarchy(
+        self,
+        graph_uri: str,
+        code: str,
+        direction: Literal["down", "up"],
+        depth: int,
+    ) -> WalkHierarchyOutput:
+        """Walk `depth` levels from a code, downward (narrower) or upward (broader).
+
+        Breadth-first, one query per level rather than one recursive query: the walk then costs a
+        bounded number of round-trips and can stop at the node budget instead of asking the endpoint
+        for a tree it would have to abandon.
+        """
+        roots_response = await self.execute(
+            build_code_lookup_query(graph_uri, code),
+            timeout_seconds=self._catalog_query_timeout_seconds,
+            max_rows=self._catalog_query_max_rows,
+        )
+        roots = parse_nodes(roots_response.bindings or [], "c")
+        if not roots:
+            raise AppToolError(
+                ErrorCode.NOT_FOUND,
+                f"Aucun concept de notation '{code}' dans <{graph_uri}>. La notation depend de "
+                "l'edition : '05' existe en NAF 2025 comme en NAF rev. 2, mais pas forcement dans "
+                "le graphe demande.",
+            )
+
+        frontier = list(roots.values())
+        seen_nodes = len(frontier)
+        depth_reached = 0
+        truncated = False
+
+        for _ in range(depth):
+            if not frontier or truncated:
+                break
+            children_response = await self.execute(
+                build_children_query(graph_uri, [node.uri for node in frontier], direction),
+                timeout_seconds=self._catalog_query_timeout_seconds,
+                max_rows=self._catalog_query_max_rows,
+            )
+            found: dict[str, dict[str, dict[str, Any]]] = {}
+            for binding in children_response.bindings or []:
+                found.setdefault(binding["p"]["value"], {})[binding["c"]["value"]] = binding
+            next_level: list[HierarchyNode] = []
+            for node in frontier:
+                raw_children = found.get(node.uri, {})
+                # One node per child URI, carrying the code and label the query returned with it.
+                node.children = [
+                    HierarchyNode(
+                        uri=binding["c"]["value"],
+                        code=binding.get("code", {}).get("value"),
+                        label=binding.get("label", {}).get("value"),
+                        level=level_of(binding["c"]["value"]),
+                    )
+                    for binding in (raw_children[uri] for uri in sorted(raw_children))
+                ]
+                next_level.extend(node.children)
+            depth_reached += 1
+            seen_nodes += len(next_level)
+            if seen_nodes > self._hierarchy_max_nodes:
+                truncated = True
+            frontier = next_level
+
+        return WalkHierarchyOutput(
+            graph=graph_uri,
+            direction=direction,
+            roots=list(roots.values()),
+            truncated=truncated,
+            depth_reached=depth_reached,
+        )
