@@ -12,7 +12,7 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server that puts INS
 
 [Version française ci-dessous](#en-français).
 
-**It holds no figures.** RMeS describes what the statistics *mean* (what "Extraction de houille" is, which CPF products match a NAF division, which quality report covers which operation), not what they *measure*. A model that needs a number is looking in the wrong store.
+**It holds almost no figures.** RMeS describes what the statistics *mean* (what "Extraction de houille" is, which CPF products match a NAF division, which quality report covers which operation), not what they *measure*. The one exception is the legal-population counts per commune and canton for 2010-2016 (`demo/popleg<year>`: `populationMunicipale`, `populationTotale`, `populationCompteeAPart`). Everywhere else, a query that asks for a number gets back a label or a code: a model that needs a figure is looking in the wrong store, and `api.insee.fr` is the right one.
 
 ## What it gives a model
 
@@ -209,7 +209,7 @@ The suite never calls INSEE: `test_graph_store_service.py` runs the service agai
 
 ### What it deliberately does not do
 
-- **No figures.** RMES has no data series; a model after numbers needs another source.
+- **No statistical series.** Apart from the legal-population graphs, RMES holds no observations: no GDP, prices or employment, and no indicator values. A model after numbers needs another source (`api.insee.fr`).
 - **No authentication.** Anyone who can reach the port can query. `ALLOWED_HOSTS=["*"]` and an empty `ALLOWED_ORIGINS` are development defaults: set both before exposing this beyond localhost.
 - **No persistence.** The graph listing cache and the rate limiter live in the process; restarting forgets them, and several replicas each keep their own.
 - **No writes.** The endpoint is public and read-only, and the server refuses update operations itself rather than trusting that.
@@ -229,7 +229,7 @@ Un serveur [Model Context Protocol](https://modelcontextprotocol.io) qui place l
 > **⚠️ BÊTA — PAS PRÊT POUR LA PRODUCTION**
 > Ce projet est encore en bêta et ne doit pas être considéré comme un produit fini ou officiellement supporté par l'INSEE.
 
-**Il ne contient aucun chiffre.** RMeS décrit ce que les statistiques *veulent dire* (ce qu'est « Extraction de houille », quels produits CPF correspondent à une division NAF, quel rapport qualité couvre quelle opération), pas ce qu'elles *mesurent*. Un modèle qui cherche un chiffre se trompe d'entrepôt.
+**Il ne contient presque aucun chiffre.** RMeS décrit ce que les statistiques *veulent dire* (ce qu'est « Extraction de houille », quels produits CPF correspondent à une division NAF, quel rapport qualité couvre quelle opération), pas ce qu'elles *mesurent*. Seule exception, les populations légales par commune et canton pour 2010-2016 (`demo/popleg<année>` : `populationMunicipale`, `populationTotale`, `populationCompteeAPart`). Partout ailleurs, une requête qui demande un nombre renvoie un libellé ou un code : un modèle qui cherche un chiffre se trompe d'entrepôt, et `api.insee.fr` est le bon.
 
 ## Ce que le serveur donne à un modèle
 
@@ -426,7 +426,7 @@ La suite n'appelle jamais l'INSEE : `test_graph_store_service.py` exécute le se
 
 ### Ce qu'il ne fait volontairement pas
 
-- **Aucun chiffre.** RMeS n'a pas de séries ; un modèle qui cherche des nombres doit s'adresser ailleurs.
+- **Aucune série statistique.** Hormis les graphes de population légale, RMeS ne contient aucune observation : ni PIB, ni prix, ni emploi, ni valeur d'indicateur. Un modèle qui cherche des nombres doit s'adresser ailleurs (`api.insee.fr`).
 - **Aucune authentification.** Quiconque atteint le port peut interroger. `ALLOWED_HOSTS=["*"]` et `ALLOWED_ORIGINS=[]` sont des défauts de développement : à changer tous les deux avant d'exposer le serveur au-delà de localhost.
 - **Aucune persistance.** Le cache du listing et le rate limiter vivent dans le processus ; un redémarrage les oublie, et plusieurs replicas gardent chacun le leur.
 - **Aucune écriture.** L'endpoint est public et en lecture seule, et le serveur refuse lui-même les opérations de mise à jour plutôt que de compter dessus.
