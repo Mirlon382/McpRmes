@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   image:
-    name: build and push docker.io/mirlon382/insee-viz-mcp
+    name: build and push docker.io/mirlon382/mcp-rmes
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -36,7 +36,7 @@ jobs:
       - uses: docker/metadata-action@v5
         id: meta
         with:
-          images: docker.io/mirlon382/insee-viz-mcp
+          images: docker.io/mirlon382/mcp-rmes
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
